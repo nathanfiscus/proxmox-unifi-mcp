@@ -25,7 +25,7 @@ When installation completes, note the LXC IP address, MCP endpoint, and bearer t
 - Choose `local` for the full local controller API, or `cloud-v1` / `cloud-ea` for UniFi's cloud APIs.
 - Enter the UniFi API key when prompted, then enter it again to confirm the paste. Both inputs are hidden, and the installer reports that the key was confirmed without displaying it. For local mode, also enter the controller host and port.
 - TLS certificate verification stays enabled for local mode. You can explicitly disable it if the controller uses a self-signed certificate; this is less secure.
-- Choose one MCP tool profile: `minimal` (default), `network`, `devices`, `security`, `system`, `protect`, `mobility`, `innerspace`, `carrier`, or `all`.
+- Choose one or more comma-separated MCP tool profiles: `minimal` (default), `network`, `devices`, `security`, `system`, `protect`, `mobility`, `innerspace`, `carrier`, or `all`. For example, enter `network,protect` to expose both sets without the other profile tools. `all` must be selected by itself.
 - Site Manager cloud tools are a separate optional setting.
 - The server starts read-only. You can explicitly opt in to registering tools that can change your UniFi network.
 - The generated MCP token is scoped as `viewer` by default, or `operator` if you enable write tools. Destructive operations still require a separately authorized admin token.

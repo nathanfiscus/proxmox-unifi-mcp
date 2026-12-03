@@ -392,7 +392,7 @@ source = main_py.read_text()
 replacements = (
     (
         '_active_profile = os.getenv("UNIFI_PROFILE", "").lower().strip()',
-        '_active_profiles = [profile.strip() for profile in os.getenv("UNIFI_PROFILE", "").lower().split(",") if profile.strip()]\n_active_profile = ",".join(_active_profiles)',
+        '_active_profiles = [\n    profile.strip()\n    for profile in os.getenv("UNIFI_PROFILE", "").lower().split(",")\n    if profile.strip()\n]\n_active_profile = ",".join(_active_profiles)',
     ),
     (
         '    and _active_profile not in _PROFILE_MODULES\n',
