@@ -8,7 +8,7 @@ This repository contains the installer; it is not the MCP server itself. Run it 
 
 To start from the Proxmox web interface, select your Proxmox node in the left-hand tree and open **Shell**. The installer can be launched directly from the repository, so you do not need to install Git or clone the repo onto the Proxmox host.
 
-Before starting, make sure the node has internet access, a network bridge (commonly `vmbr0`), and storage for both LXC root disks and container templates. The installer will create a new unprivileged Debian LXC with DHCP networking, install the MCP server as a system service, and start it automatically when the container boots.
+Before starting, make sure the node has internet access, a network bridge (commonly `vmbr0`), and storage for both LXC root disks and container templates. The installer creates a new unprivileged Debian 12 LXC matching the node's architecture, with DHCP networking, installs the MCP server as a system service, and starts it automatically when the container boots.
 
 Run this command in the Proxmox node shell as `root`:
 

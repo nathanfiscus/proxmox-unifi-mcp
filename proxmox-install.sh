@@ -413,8 +413,11 @@ chmod 700 "$ADDONS"
 
 printf '\nChecking Debian LXC template...\n'
 pveam update
-TEMPLATE=$(pveam available --section system | awk '$2 ~ /^debian-[0-9]+-standard_/ {print $2}' | sort -V | tail -n 1)
-[[ -n $TEMPLATE ]] || die "Could not find an available Debian standard LXC template."
+HOST_ARCH=$(dpkg --print-architecture)
+TEMPLATE=$(pveam available --section system |
+  awk -v arch="$HOST_ARCH" '$2 ~ /^debian-12-standard_/ && $2 ~ ("_" arch "\\.tar\\.") {print $2}' |
+  sort -V | tail -n 1)
+[[ -n $TEMPLATE ]] || die "Could not find an available Debian 12 standard LXC template for architecture $HOST_ARCH."
 if ! pveam list "$TEMPLATE_STORAGE" 2>/dev/null | grep -Fq "vztmpl/$TEMPLATE"; then
   pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
 fi
