@@ -50,7 +50,7 @@ The HTTP endpoint uses bearer authentication but does not have TLS enabled. Keep
 
 The installer provides **Streamable HTTP with a static bearer token**, not OAuth. The client must support Streamable HTTP and send the bearer token in an `Authorization` header. A client that only offers OAuth or unauthenticated access cannot connect directly to this server.
 
-**Claude Desktop:** If your version/account provides remote MCP connectors and lets you supply a bearer token, use the MCP endpoint and token printed by the installer. Otherwise, Claude Desktop can use the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge from its `claude_desktop_config.json`:
+**Claude Desktop:** If your version/account provides remote MCP connectors and lets you supply a bearer token, use the MCP endpoint and token printed by the installer. Otherwise, Claude Desktop can use the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge from its `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`; Windows: `%APPDATA%\Claude\claude_desktop_config.json`):
 
 ```json
 {
@@ -72,11 +72,11 @@ The installer provides **Streamable HTTP with a static bearer token**, not OAuth
 }
 ```
 
-Replace the endpoint and token placeholders, save the file, and restart Claude Desktop. The computer running Claude Desktop must be able to reach the LXC. The bridge does not make the endpoint public or add TLS.
+Replace the endpoint and token placeholders with the values printed by the installer. Use the complete bearer token, including its `viewer:` or `operator:` prefix. Save the file and restart Claude Desktop. The computer running Claude Desktop must be able to reach the LXC. The bridge does not make the endpoint public or add TLS.
 
-**ChatGPT Desktop:** Use the custom MCP connector option available to your ChatGPT account/workspace and provide the endpoint and bearer token if the connector supports bearer-token authentication. If it offers only OAuth or no authentication, it is not compatible directly: this installer does not implement OAuth, and the server will reject unauthenticated requests. You would need an OAuth-capable gateway that forwards authenticated requests to the MCP endpoint.
+**ChatGPT Desktop:** Use the custom MCP connector option available to your ChatGPT account/workspace and provide the endpoint and bearer token if the connector supports bearer-token authentication. A ChatGPT-hosted connector needs a publicly reachable HTTPS endpoint; an LXC address reachable only on your LAN or private VPN will not work. If the connector offers only OAuth or no authentication, it is not compatible directly: this installer does not implement OAuth, and the server will reject unauthenticated requests. You would need an OAuth-capable gateway that forwards authenticated requests to the MCP endpoint.
 
-For access from outside your home network, connect through a VPN or put the endpoint behind a TLS-enabled tunnel/reverse proxy. A tunnel only provides network reachability; it does not add OAuth or translate authentication. Do not expose the installer's plain-HTTP endpoint directly to the public internet or disable its bearer authentication.
+For access from outside your home network, connect through a VPN or put the endpoint behind a TLS-enabled tunnel/reverse proxy. This tunnel/proxy is external to the installer. A tunnel only provides network reachability; it does not add OAuth or translate authentication. Do not expose the installer's plain-HTTP endpoint directly to the public internet or disable its bearer authentication.
 
 ### Optional add-ons
 
