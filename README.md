@@ -38,13 +38,57 @@ The installer prints the MCP endpoint and bearer token at completion. Configure 
   "mcpServers": {
     "unifi": {
       "url": "http://<lxc-ip>:<mcp-port>/mcp",
-      "headers": { "Authorization": "Bearer <printed-token>" }
+      "headers": { "Authorization": "Bearer <mcp-token>" }
     }
   }
 }
 ```
 
 The HTTP endpoint uses bearer authentication but does not have TLS enabled. Keep it on a trusted network or VPN; put it behind an authenticating TLS proxy before exposing it beyond that network.
+
+### Claude Desktop and ChatGPT
+
+The installer provides **Streamable HTTP with a static bearer token**, not OAuth. The client must support Streamable HTTP and send the bearer token in an `Authorization` header. A client that only offers OAuth or unauthenticated access cannot connect directly to this server.
+
+**Claude Desktop:** If your version/account provides remote MCP connectors and lets you supply a bearer token, use the MCP endpoint and token printed by the installer. Otherwise, Claude Desktop can use the [`mcp-remote`](https://github.com/geelen/mcp-remote) bridge from its `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`; Windows: `%APPDATA%\Claude\claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "unifi": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "http://<lxc-ip>:<mcp-port>/mcp",
+        "--header",
+        "Authorization: Bearer ${UNIFI_MCP_TOKEN}"
+      ],
+      "env": {
+        "UNIFI_MCP_TOKEN": "<mcp-token>"
+      }
+    }
+  }
+}
+```
+
+Replace the endpoint and token placeholders with the values printed by the installer. Use the complete bearer token, including its `viewer:` or `operator:` prefix. Save the file and restart Claude Desktop. The computer running Claude Desktop must be able to reach the LXC. The bridge does not make the endpoint public or add TLS.
+
+**ChatGPT Desktop:** Use the custom MCP connector option available to your ChatGPT account/workspace and provide the endpoint and bearer token if the connector supports bearer-token authentication. A ChatGPT-hosted connector needs a publicly reachable HTTPS endpoint; an LXC address reachable only on your LAN or private VPN will not work. If the connector offers only OAuth or no authentication, it is not compatible directly: this installer does not implement OAuth, and the server will reject unauthenticated requests. You would need an OAuth-capable gateway that forwards authenticated requests to the MCP endpoint.
+
+For access from outside your home network, connect through a VPN or put the endpoint behind a TLS-enabled tunnel/reverse proxy. This tunnel/proxy is external to the installer. A tunnel only provides network reachability; it does not add OAuth or translate authentication. Do not expose the installer's plain-HTTP endpoint directly to the public internet or disable its bearer authentication.
+
+#### Example: publish the endpoint with Cloudflare Tunnel
+
+This example gives a ChatGPT-hosted connector a public HTTPS URL without opening an inbound port on your router. It requires a Cloudflare account and a domain managed by Cloudflare. Cloudflare Tunnel is a third-party service; the installer does not create or manage it. Traffic is routed through Cloudflare, so review its service and privacy terms before using it.
+
+1. Install the MCP server and note the LXC IP address, MCP port, and complete bearer token printed at the end.
+2. In the [Cloudflare Zero Trust dashboard](https://one.dash.cloudflare.com/), create a **Cloudflare Tunnel**. Select `cloudflared` as the connector and follow the dashboard's instructions to install and run it on an always-on Debian host that can reach the LXC. The Proxmox host is one option. Keep the tunnel token private; it grants control of the tunnel.
+3. In the tunnel's **Public Hostnames** (or **Published application routes**) settings, add a hostname such as `mcp.example.com`. Select a domain in your Cloudflare account and set the service type to `HTTP`, with the URL `http://<lxc-ip>:<mcp-port>` (for example, `http://192.168.1.50:3000`). The connector host must be able to reach that address. Do not add `/mcp` to the origin URL.
+4. Wait for the connector to show as healthy. The client endpoint is `https://mcp.example.com/mcp`; Cloudflare terminates public HTTPS and forwards requests through the tunnel to the LXC.
+5. In your MCP client, use that HTTPS endpoint and set the authorization header to `Bearer` followed by the complete token printed by the installer, including its `viewer:` or `operator:` prefix. Do not put the token in the URL.
+
+Do not add a Cloudflare Access login page or other interactive authentication in front of this hostname unless the MCP client supports that authentication flow; hosted connectors generally cannot complete a browser login. Keep the MCP server's bearer authentication enabled. A public hostname is reachable by anyone, but only requests with a valid MCP bearer token should be accepted by the server. To use the server only from your own devices, a private VPN such as Tailscale avoids publishing a public hostname; ChatGPT-hosted connectors cannot reach a private VPN or LAN address.
 
 ### Optional add-ons
 
