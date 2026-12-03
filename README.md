@@ -23,7 +23,7 @@ When installation completes, note the LXC IP address, MCP endpoint, and bearer t
 ### MCP configuration
 
 - Choose `local` for the full local controller API, or `cloud-v1` / `cloud-ea` for UniFi's cloud APIs.
-- Enter the UniFi API key when prompted. The input is hidden. For local mode, also enter the controller host and port.
+- Enter the UniFi API key when prompted, then enter it again to confirm the paste. Both inputs are hidden, and the installer reports that the key was confirmed without displaying it. For local mode, also enter the controller host and port.
 - TLS certificate verification stays enabled for local mode. You can explicitly disable it if the controller uses a self-signed certificate; this is less secure.
 - Choose one MCP tool profile: `minimal` (default), `network`, `devices`, `security`, `system`, `protect`, `mobility`, `innerspace`, `carrier`, or `all`.
 - Site Manager cloud tools are a separate optional setting.
@@ -66,3 +66,16 @@ pct exec <ctid> -- systemctl restart unifi-mcp-server
 ```
 
 The server runs as the `unifi-mcp` system user. The UniFi API key and MCP bearer token are stored in the LXC's root-owned environment file.
+
+To update the UniFi API key later, edit `UNIFI_API_KEY` in the environment file as root inside the LXC, then restart the service:
+
+```bash
+pct exec <ctid> -- nano /etc/unifi-mcp-server.env
+pct exec <ctid> -- systemctl restart unifi-mcp-server
+```
+
+Replace only the value of `UNIFI_API_KEY` and keep it double-quoted, escaping any backslashes or double quotes in the key. The file is restricted to root and the service account; do not make it world-readable. Check the service logs if the server cannot connect to UniFi:
+
+```bash
+pct exec <ctid> -- journalctl -u unifi-mcp-server -n 50 --no-pager
+```
