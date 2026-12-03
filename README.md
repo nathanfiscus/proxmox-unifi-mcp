@@ -6,19 +6,17 @@ Install the [UniFi MCP server](https://github.com/enuno/unifi-mcp-server) into a
 
 This repository contains the installer; it is not the MCP server itself. Run it on the **Proxmox VE host**, from the node's Shell in the Proxmox web UI or over SSH as `root`—not inside an existing LXC or on your MCP client computer.
 
-To start from the Proxmox web interface, select your Proxmox node in the left-hand tree, open **Shell**, and run the commands below there. They download this repository onto the node and launch its installer; the installer then creates and configures the new LXC for you.
+To start from the Proxmox web interface, select your Proxmox node in the left-hand tree and open **Shell**. The installer can be launched directly from the repository, so you do not need to install Git or clone the repo onto the Proxmox host.
 
 Before starting, make sure the node has internet access, a network bridge (commonly `vmbr0`), and storage for both LXC root disks and container templates. The installer will create a new unprivileged Debian LXC with DHCP networking, install the MCP server as a system service, and start it automatically when the container boots.
 
-On the Proxmox node, clone this repo and run the installer:
+Run this command in the Proxmox node shell as `root`:
 
 ```bash
-git clone https://github.com/nathanfiscus/proxmox-unifi-mcp.git
-cd proxmox-unifi-mcp
-./proxmox-install.sh
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/nathanfiscus/proxmox-unifi-mcp/master/proxmox-install.sh)"
 ```
 
-If `git` is not installed on the node, install it first with `apt update && apt install -y git`. The script checks that it is running as root on Proxmox, then prompts for the container ID, storage, network bridge, CPU, memory, disk, UniFi API details, tool profile, MCP HTTP port (default `3000`), and optional add-ons. Review the summary and confirm to create the LXC. The node needs internet access to download the Debian template and Python packages; selecting Docker add-ons also downloads Docker packages and images.
+The command downloads and runs the installer from this repository's `master` branch. The script checks that it is running as root on Proxmox, then prompts for the container ID, storage, network bridge, CPU, memory, disk, UniFi API details, tool profile, MCP HTTP port (default `3000`), and optional add-ons. Review the summary and confirm to create the LXC. The node needs `curl` and internet access to download the installer, Debian template, and Python packages; selecting Docker add-ons also downloads Docker packages and images.
 
 When installation completes, note the LXC IP address, MCP endpoint, and bearer token printed by the installer. Add the endpoint and token to an MCP client on a machine that can reach the LXC over the network. The **Manage the service** commands below are run on the Proxmox node to administer the new container.
 
