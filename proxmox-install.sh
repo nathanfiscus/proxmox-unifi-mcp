@@ -80,10 +80,39 @@ valid_port() {
 }
 
 valid_profile() {
-  case $1 in
-    all|minimal|network|devices|security|system|protect|mobility|innerspace|carrier) return 0 ;;
-    *) return 1 ;;
-  esac
+  local profile
+  local -a profiles
+  IFS=',' read -r -a profiles <<< "$1"
+  local commas=${1//[^,]/}
+  (( ${#profiles[@]} == ${#commas} + 1 )) || return 1
+
+  for profile in "${profiles[@]}"; do
+    case $profile in
+      all|minimal|network|devices|security|system|protect|mobility|innerspace|carrier) ;;
+      *) return 1 ;;
+    esac
+    [[ -n $profile ]] || return 1
+    if [[ ${#profiles[@]} -gt 1 && $profile == all ]]; then
+      return 1
+    fi
+  done
+}
+
+normalize_profiles() {
+  local profile normalized=""
+  local -a profiles
+  IFS=',' read -r -a profiles <<< "$1"
+  local commas=${1//[^,]/}
+  (( ${#profiles[@]} == ${#commas} + 1 )) || return 1
+
+  for profile in "${profiles[@]}"; do
+    profile="${profile#"${profile%%[![:space:]]*}"}"
+    profile="${profile%"${profile##*[![:space:]]}"}"
+    [[ -n $profile ]] || return 1
+    [[ -z $normalized ]] || normalized+=,
+    normalized+=$profile
+  done
+  printf '%s' "$normalized"
 }
 
 systemd_quote() {
@@ -188,7 +217,9 @@ fi
 DEFAULT_SITE=$(prompt_value "Default UniFi site" "default")
 
 printf '\nAvailable MCP tool profiles: minimal, network, devices, security, system, protect, mobility, innerspace, carrier, all\n'
+printf 'Enter one or more profiles separated by commas (for example: network,protect); all must be selected alone.\n'
 PROFILE=$(prompt_value "MCP tool profile" "minimal")
+PROFILE=$(normalize_profiles "$PROFILE") || die "Enter one or more comma-separated MCP profiles."
 valid_profile "$PROFILE" || die "Unsupported MCP profile: $PROFILE"
 SITE_MANAGER_ENABLED=false
 if prompt_yes_no "Enable UniFi Site Manager cloud tools?" "no"; then
@@ -315,6 +346,7 @@ set -Eeuo pipefail
 
 WITH_DOCKER=$1
 WITH_REDIS=$2
+PROFILE=$3
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y ca-certificates curl python3 python3-venv
@@ -347,6 +379,38 @@ python3 -m venv /opt/unifi-mcp/venv
 /opt/unifi-mcp/venv/bin/pip install --disable-pip-version-check unifi-mcp-server
 if [[ $WITH_REDIS == yes ]]; then
   /opt/unifi-mcp/venv/bin/pip install --disable-pip-version-check redis
+fi
+if [[ $PROFILE == *,* ]]; then
+  /opt/unifi-mcp/venv/bin/python - <<'PY'
+import importlib.metadata
+from pathlib import Path
+
+main_py = Path(
+    importlib.metadata.distribution("unifi-mcp-server").locate_file("src/main.py")
+)
+source = main_py.read_text()
+replacements = (
+    (
+        '_active_profile = os.getenv("UNIFI_PROFILE", "").lower().strip()',
+        '_active_profiles = [\n    profile.strip()\n    for profile in os.getenv("UNIFI_PROFILE", "").lower().split(",")\n    if profile.strip()\n]\n_active_profile = ",".join(_active_profiles)',
+    ),
+    (
+        '    and _active_profile not in _PROFILE_MODULES\n',
+        '    and any(profile not in _PROFILE_MODULES for profile in _active_profiles)\n',
+    ),
+    (
+        '    profile_set = set(_PROFILE_MODULES.get(_active_profile, []))',
+        '    profile_set = {\n        module\n        for profile in _active_profiles\n        for module in _PROFILE_MODULES.get(profile, [])\n    }',
+    ),
+)
+for old, new in replacements:
+    if source.count(old) != 1:
+        raise SystemExit(
+            f"Cannot enable combined profiles: expected one patch point in {main_py}"
+        )
+    source = source.replace(old, new, 1)
+main_py.write_text(source)
+PY
 fi
 
 cat > /etc/systemd/system/unifi-mcp-server.service <<'UNIT'
@@ -476,7 +540,7 @@ fi
 pct push "$CTID" "$ADDONS" /root/unifi-mcp-addons.sh --perms 0700
 
 printf 'Installing UniFi MCP server and selected add-ons...\n'
-pct exec "$CTID" -- bash /root/unifi-mcp-bootstrap.sh "$WITH_DOCKER" "$WITH_REDIS"
+pct exec "$CTID" -- bash /root/unifi-mcp-bootstrap.sh "$WITH_DOCKER" "$WITH_REDIS" "$PROFILE"
 pct exec "$CTID" -- bash /root/unifi-mcp-addons.sh
 pct exec "$CTID" -- systemctl daemon-reload
 pct exec "$CTID" -- systemctl enable --now unifi-mcp-server
