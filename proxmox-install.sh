@@ -54,10 +54,19 @@ prompt_yes_no() {
 prompt_secret() {
   local prompt=$1
   local answer=""
-  while [[ -z ${answer:-} ]]; do
+  local confirmation=""
+  while true; do
     read -r -s -p "$prompt: " answer || die "No input available while asking: $prompt"
     printf '\n' >&2
-    [[ -n $answer ]] || printf 'A value is required.\n' >&2
+    [[ -n $answer ]] || {
+      printf 'A value is required.\n' >&2
+      continue
+    }
+
+    read -r -s -p "Confirm $prompt: " confirmation || die "No input available while confirming: $prompt"
+    printf '\n' >&2
+    [[ $answer == "$confirmation" ]] && break
+    printf 'The values did not match. Please try again.\n' >&2
   done
   printf '%s' "$answer"
 }
@@ -215,6 +224,7 @@ printf '  LXC: %s (%s), %s cores, %s MB RAM, %s GB disk on %s\n' \
   "$CTID" "$HOSTNAME" "$CORES" "$MEMORY" "$DISK" "$ROOTFS_STORAGE"
 printf '  API mode: %s; MCP profile: %s; Site Manager: %s; read-only: %s\n' \
   "$API_MODE" "$PROFILE" "$SITE_MANAGER_ENABLED" "$READ_ONLY"
+printf '  UniFi API key: entered and confirmed (hidden)\n'
 printf '  MCP port: %s; Redis: %s; Toolbox dashboard: %s\n' \
   "$MCP_EXTERNAL_PORT" "$WITH_REDIS" "$WITH_TOOLBOX"
 prompt_yes_no "Create and configure this LXC now?" "yes" || {
