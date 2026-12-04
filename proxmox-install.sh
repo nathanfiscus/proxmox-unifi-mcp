@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 readonly SERVER_PORT=3000
+readonly GATEWAY_PORT=3443
 readonly DASHBOARD_PORT=8080
 
 TEMP_DIR=""
@@ -11,8 +12,8 @@ usage() {
 Usage: proxmox-install.sh
 
 Run as root on a Proxmox VE node. The installer provisions a Debian LXC,
-installs the UniFi MCP server, and optionally adds Redis and/or the MCP
-Toolbox dashboard.
+installs the UniFi MCP server behind an OAuth gateway, and optionally adds
+Redis and/or the MCP Toolbox dashboard.
 EOF
 }
 
@@ -143,7 +144,8 @@ on_error() {
   local exit_code=$?
   if [[ -n ${CTID:-} ]] && pct status "$CTID" >/dev/null 2>&1; then
     pct exec "$CTID" -- rm -f /tmp/unifi-mcp-server.env >/dev/null 2>&1 || true
-    pct exec "$CTID" -- rm -rf /tmp/unifi-mcp-addons >/dev/null 2>&1 || true
+    pct exec "$CTID" -- rm -f /tmp/unifi-mcp-oauth-gateway.py /tmp/unifi-mcp-oauth.env >/dev/null 2>&1 || true
+    pct exec "$CTID" -- rm -rf /tmp/unifi-mcp-addons /tmp/unifi-mcp-tls >/dev/null 2>&1 || true
   fi
   printf 'Installer failed near line %s (exit %s). The LXC may have been created; inspect CT %s before retrying.\n' \
     "${BASH_LINENO[0]:-unknown}" "$exit_code" "${CTID:-unknown}" >&2
@@ -158,7 +160,7 @@ fi
 [[ $# -eq 0 ]] || die "Unknown argument: $1"
 [[ $EUID -eq 0 ]] || die "Run this installer as root on a Proxmox VE node."
 
-for command in pct pveam pvesm pvesh ip openssl; do
+for command in pct pveam pvesm pvesh ip openssl python3; do
   require_command "$command"
 done
 
@@ -172,7 +174,7 @@ if ! pvesm status 2>/dev/null | awk 'NR > 1 {print $1}' | grep -Fxq "$DEFAULT_ST
 fi
 
 printf '%s\n' 'Proxmox UniFi MCP installer'
-printf '%s\n\n' 'This creates a new unprivileged Debian LXC. The MCP service is exposed over authenticated HTTP.'
+printf '%s\n\n' 'This creates a new unprivileged Debian LXC with an OAuth gateway in front of the private MCP service.'
 
 CTID=$(prompt_value "Container ID" "$NEXT_ID")
 valid_number "$CTID" || die "Container ID must be numeric."
@@ -233,6 +235,25 @@ fi
 
 MCP_EXTERNAL_PORT=$(prompt_value "MCP HTTP port" "$SERVER_PORT")
 valid_port "$MCP_EXTERNAL_PORT" || die "MCP HTTP port must be between 1 and 65535."
+OAUTH_GATEWAY_PORT=$(prompt_value "OAuth HTTPS gateway port" "$GATEWAY_PORT")
+valid_port "$OAUTH_GATEWAY_PORT" || die "OAuth gateway port must be between 1 and 65535."
+[[ $OAUTH_GATEWAY_PORT != "$MCP_EXTERNAL_PORT" ]] || die "OAuth gateway and MCP ports must differ."
+OAUTH_PUBLIC_HOST=$(prompt_value "OAuth hostname or IPv4 address (leave empty to use the LXC IP)" "")
+if [[ -n $OAUTH_PUBLIC_HOST && ! $OAUTH_PUBLIC_HOST =~ ^[a-zA-Z0-9]+([.-][a-zA-Z0-9]+)*$ ]]; then
+  die "OAuth hostname must be a DNS name or IPv4 address."
+fi
+GENERATE_OAUTH_CERT=no
+OAUTH_PUBLIC_PORT=$OAUTH_GATEWAY_PORT
+if prompt_yes_no "Generate a self-signed HTTPS certificate for the OAuth gateway?" "yes"; then
+  GENERATE_OAUTH_CERT=yes
+else
+  OAUTH_PUBLIC_PORT=$(prompt_value "HTTPS port provided by your reverse proxy" "443")
+  valid_port "$OAUTH_PUBLIC_PORT" || die "HTTPS port must be between 1 and 65535."
+fi
+OAUTH_ADMIN_USERNAME=$(prompt_value "OAuth administrator username" "admin")
+[[ $OAUTH_ADMIN_USERNAME =~ ^[a-zA-Z0-9._-]{1,64}$ ]] || die "OAuth administrator username may contain only letters, numbers, dots, underscores, and hyphens."
+OAUTH_ADMIN_PASSWORD=$(prompt_secret "OAuth administrator password")
+(( ${#OAUTH_ADMIN_PASSWORD} >= 12 )) || die "OAuth administrator password must contain at least 12 characters."
 WITH_REDIS=no
 WITH_TOOLBOX=no
 if prompt_yes_no "Install optional Redis response cache?" "no"; then
@@ -256,14 +277,19 @@ printf '  LXC: %s (%s), %s cores, %s MB RAM, %s GB disk on %s\n' \
 printf '  API mode: %s; MCP profile: %s; Site Manager: %s; read-only: %s\n' \
   "$API_MODE" "$PROFILE" "$SITE_MANAGER_ENABLED" "$READ_ONLY"
 printf '  UniFi API key: entered and confirmed (hidden)\n'
-printf '  MCP port: %s; Redis: %s; Toolbox dashboard: %s\n' \
-  "$MCP_EXTERNAL_PORT" "$WITH_REDIS" "$WITH_TOOLBOX"
+printf '  Private MCP port: %s; OAuth gateway: %s; self-signed TLS: %s\n' \
+  "$MCP_EXTERNAL_PORT" "$OAUTH_GATEWAY_PORT" "$GENERATE_OAUTH_CERT"
+printf '  Redis: %s; Toolbox dashboard: %s\n' "$WITH_REDIS" "$WITH_TOOLBOX"
 prompt_yes_no "Create and configure this LXC now?" "yes" || {
   printf 'Cancelled; no Proxmox resources were created.\n'
   exit 0
 }
 
 MCP_AUTH_TOKEN=$(openssl rand -hex 32) || die "Could not generate MCP authentication token."
+OAUTH_ADMIN_PASSWORD_HASH=$(printf '%s' "$OAUTH_ADMIN_PASSWORD" |
+  python3 -c 'import base64, hashlib, secrets, sys; p=sys.stdin.buffer.read(); s=secrets.token_bytes(16); d=hashlib.scrypt(p, salt=s, n=16384, r=8, p=1); e=lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode(); print(f"scrypt$16384$8$1${e(s)}${e(d)}")') ||
+  die "Could not hash OAuth administrator password."
+OAUTH_ADMIN_PASSWORD=""
 REDIS_PASSWORD=""
 TOOLBOX_PASSWORD=""
 if [[ $WITH_REDIS == yes ]]; then
@@ -291,7 +317,7 @@ write_env "$ENV_FILE" UNIFI_PROFILE "$PROFILE"
 write_env "$ENV_FILE" UNIFI_SITE_MANAGER_ENABLED "$SITE_MANAGER_ENABLED"
 write_env "$ENV_FILE" UNIFI_READ_ONLY "$READ_ONLY"
 write_env "$ENV_FILE" MCP_SERVER_TRANSPORT "streamable_http"
-write_env "$ENV_FILE" MCP_SERVER_HOST "0.0.0.0"
+write_env "$ENV_FILE" MCP_SERVER_HOST "127.0.0.1"
 write_env "$ENV_FILE" MCP_SERVER_PORT "$MCP_EXTERNAL_PORT"
 AUTH_ROLE=viewer
 if [[ $READ_ONLY == false ]]; then
@@ -313,6 +339,19 @@ fi
 if [[ $WITH_REDIS == yes ]]; then
   write_env "$ENV_FILE" REDIS_URL "redis://:${REDIS_PASSWORD}@127.0.0.1:6379/0"
 fi
+
+require_command curl
+GATEWAY_SCRIPT="$TEMP_DIR/oauth_gateway.py"
+INSTALLER_PATH=${BASH_SOURCE[0]}
+INSTALLER_DIR=$(dirname -- "$INSTALLER_PATH")
+if [[ -f $INSTALLER_PATH && -f $INSTALLER_DIR/oauth_gateway.py ]]; then
+  cp -- "$INSTALLER_DIR/oauth_gateway.py" "$GATEWAY_SCRIPT"
+else
+  curl --fail --silent --show-error \
+    https://raw.githubusercontent.com/nathanfiscus/proxmox-unifi-mcp/master/oauth_gateway.py \
+    -o "$GATEWAY_SCRIPT" || die "Could not download the OAuth gateway implementation."
+fi
+chmod 600 "$GATEWAY_SCRIPT"
 
 ADDON_DIR="$TEMP_DIR/addons"
 mkdir -p "$ADDON_DIR"
@@ -349,7 +388,7 @@ WITH_REDIS=$2
 PROFILE=$3
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y ca-certificates curl python3 python3-venv
+apt-get install -y ca-certificates curl python3 python3-venv python3-aiohttp
 
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' \
   || { echo "Python 3.11 or newer is required." >&2; exit 1; }
@@ -369,8 +408,13 @@ fi
 if ! id unifi-mcp >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/unifi-mcp --create-home --shell /usr/sbin/nologin unifi-mcp
 fi
+if ! id unifi-mcp-gateway >/dev/null 2>&1; then
+  useradd --system --home-dir /var/lib/unifi-mcp-gateway --create-home --shell /usr/sbin/nologin unifi-mcp-gateway
+fi
 install -d -o root -g unifi-mcp -m 0750 /opt/unifi-mcp
 install -d -o unifi-mcp -g unifi-mcp -m 0750 /var/lib/unifi-mcp
+install -d -o root -g root -m 0755 /opt/unifi-mcp-gateway
+install -o root -g root -m 0644 /tmp/unifi-mcp-oauth-gateway.py /opt/unifi-mcp-gateway/oauth_gateway.py
 install -o root -g root -m 0644 /tmp/unifi-mcp-server.env /etc/unifi-mcp-server.env
 chown root:unifi-mcp /etc/unifi-mcp-server.env
 chmod 0640 /etc/unifi-mcp-server.env
@@ -435,6 +479,33 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/unifi-mcp
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+cat > /etc/systemd/system/unifi-mcp-oauth-gateway.service <<'UNIT'
+[Unit]
+Description=UniFi MCP OAuth Gateway
+After=network-online.target unifi-mcp-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=unifi-mcp-gateway
+Group=unifi-mcp-gateway
+EnvironmentFile=/etc/unifi-mcp-oauth.env
+ExecStart=/usr/bin/python3 /opt/unifi-mcp-gateway/oauth_gateway.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StateDirectory=unifi-mcp-gateway
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/unifi-mcp-gateway
 
 [Install]
 WantedBy=multi-user.target
@@ -529,6 +600,7 @@ done
 pct exec "$CTID" -- true >/dev/null 2>&1 || die "LXC did not become ready."
 
 pct push "$CTID" "$ENV_FILE" /tmp/unifi-mcp-server.env --perms 0600
+pct push "$CTID" "$GATEWAY_SCRIPT" /tmp/unifi-mcp-oauth-gateway.py --perms 0600
 pct push "$CTID" "$BOOTSTRAP" /root/unifi-mcp-bootstrap.sh --perms 0700
 pct exec "$CTID" -- mkdir -p /tmp/unifi-mcp-addons
 if [[ -d $ADDON_DIR ]]; then
@@ -559,16 +631,99 @@ done
   die "MCP server did not pass its health check."
 }
 
-pct exec "$CTID" -- rm -f /tmp/unifi-mcp-server.env /root/unifi-mcp-bootstrap.sh /root/unifi-mcp-addons.sh
-pct exec "$CTID" -- rm -rf /tmp/unifi-mcp-addons
-
-CONTAINER_IP=$(pct exec "$CTID" -- hostname -I | awk '{print $1}')
+CONTAINER_IP=$(pct exec "$CTID" -- hostname -I |
+  awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\./) {print $i; exit}}')
 [[ -n $CONTAINER_IP ]] || CONTAINER_IP="<container-ip>"
+if [[ -z $OAUTH_PUBLIC_HOST ]]; then
+  OAUTH_PUBLIC_HOST=$CONTAINER_IP
+fi
+[[ $OAUTH_PUBLIC_HOST != "<container-ip>" ]] || die "Could not determine the LXC IP; specify an OAuth hostname or IPv4 address."
+if [[ $OAUTH_PUBLIC_HOST =~ ^[0-9.]+$ ]]; then
+  python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$OAUTH_PUBLIC_HOST" ||
+    die "OAuth IP address is not a valid IPv4 address."
+fi
+
+OAUTH_ENV_FILE="$TEMP_DIR/unifi-mcp-oauth.env"
+: > "$OAUTH_ENV_FILE"
+chmod 600 "$OAUTH_ENV_FILE"
+write_env "$OAUTH_ENV_FILE" OAUTH_ISSUER "https://${OAUTH_PUBLIC_HOST}:${OAUTH_PUBLIC_PORT}"
+write_env "$OAUTH_ENV_FILE" OAUTH_GATEWAY_PORT "$OAUTH_GATEWAY_PORT"
+write_env "$OAUTH_ENV_FILE" OAUTH_GATEWAY_HOST "$([[ $GENERATE_OAUTH_CERT == yes ]] && printf '0.0.0.0' || printf '127.0.0.1')"
+write_env "$OAUTH_ENV_FILE" OAUTH_ADMIN_USERNAME "$OAUTH_ADMIN_USERNAME"
+write_env "$OAUTH_ENV_FILE" OAUTH_ADMIN_PASSWORD_HASH "$OAUTH_ADMIN_PASSWORD_HASH"
+write_env "$OAUTH_ENV_FILE" MCP_AUTH_TOKEN "${AUTH_ROLE}:${MCP_AUTH_TOKEN}"
+write_env "$OAUTH_ENV_FILE" MCP_SERVER_PORT "$MCP_EXTERNAL_PORT"
+
+if [[ $GENERATE_OAUTH_CERT == yes ]]; then
+  if [[ $OAUTH_PUBLIC_HOST =~ ^[0-9.]+$ ]]; then
+    CERT_SAN="IP:${OAUTH_PUBLIC_HOST}"
+  else
+    CERT_SAN="DNS:${OAUTH_PUBLIC_HOST}"
+  fi
+  TLS_KEY="$TEMP_DIR/oauth-gateway.key"
+  TLS_CERT="$TEMP_DIR/oauth-gateway.crt"
+  openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 825 \
+    -keyout "$TLS_KEY" -out "$TLS_CERT" \
+    -subj "/CN=${OAUTH_PUBLIC_HOST}" \
+    -addext "subjectAltName=${CERT_SAN}" >/dev/null 2>&1 ||
+    die "Could not generate the OAuth gateway certificate."
+  chmod 600 "$TLS_KEY" "$TLS_CERT"
+  write_env "$OAUTH_ENV_FILE" OAUTH_TLS_CERT "/etc/unifi-mcp-gateway/tls.crt"
+  write_env "$OAUTH_ENV_FILE" OAUTH_TLS_KEY "/etc/unifi-mcp-gateway/tls.key"
+  pct exec "$CTID" -- mkdir -p /tmp/unifi-mcp-tls
+  pct push "$CTID" "$TLS_CERT" /tmp/unifi-mcp-tls/tls.crt --perms 0600
+  pct push "$CTID" "$TLS_KEY" /tmp/unifi-mcp-tls/tls.key --perms 0600
+fi
+
+pct push "$CTID" "$OAUTH_ENV_FILE" /tmp/unifi-mcp-oauth.env --perms 0600
+pct exec "$CTID" -- install -o root -g unifi-mcp-gateway -m 0640 \
+  /tmp/unifi-mcp-oauth.env /etc/unifi-mcp-oauth.env
+if [[ $GENERATE_OAUTH_CERT == yes ]]; then
+  pct exec "$CTID" -- install -d -o root -g unifi-mcp-gateway -m 0750 /etc/unifi-mcp-gateway
+  pct exec "$CTID" -- install -o root -g unifi-mcp-gateway -m 0644 \
+    /tmp/unifi-mcp-tls/tls.crt /etc/unifi-mcp-gateway/tls.crt
+  pct exec "$CTID" -- install -o root -g unifi-mcp-gateway -m 0640 \
+    /tmp/unifi-mcp-tls/tls.key /etc/unifi-mcp-gateway/tls.key
+fi
+pct exec "$CTID" -- systemctl daemon-reload
+pct exec "$CTID" -- systemctl enable --now unifi-mcp-oauth-gateway
+
+printf 'Checking OAuth gateway health...\n'
+GATEWAY_HEALTHY=no
+for _ in {1..30}; do
+  if [[ $GENERATE_OAUTH_CERT == yes ]]; then
+    if pct exec "$CTID" -- curl --silent --show-error --insecure --fail \
+      "https://127.0.0.1:${OAUTH_GATEWAY_PORT}/healthz" >/dev/null 2>&1; then
+      GATEWAY_HEALTHY=yes
+      break
+    fi
+  elif pct exec "$CTID" -- curl --silent --show-error --fail \
+    "http://127.0.0.1:${OAUTH_GATEWAY_PORT}/healthz" >/dev/null 2>&1; then
+    GATEWAY_HEALTHY=yes
+    break
+  fi
+  sleep 2
+done
+[[ $GATEWAY_HEALTHY == yes ]] || {
+  pct exec "$CTID" -- systemctl --no-pager --full status unifi-mcp-oauth-gateway || true
+  die "OAuth gateway did not pass its health check."
+}
+
+pct exec "$CTID" -- rm -f /tmp/unifi-mcp-server.env /tmp/unifi-mcp-oauth.env \
+  /tmp/unifi-mcp-oauth-gateway.py /root/unifi-mcp-bootstrap.sh /root/unifi-mcp-addons.sh
+pct exec "$CTID" -- rm -rf /tmp/unifi-mcp-addons /tmp/unifi-mcp-tls
 
 printf '\nUniFi MCP server installed successfully.\n'
 printf '  Container: %s (%s)\n' "$CTID" "$HOSTNAME"
-printf '  MCP endpoint: http://%s:%s/mcp\n' "$CONTAINER_IP" "$MCP_EXTERNAL_PORT"
-printf '  MCP bearer token: %s:%s\n' "$AUTH_ROLE" "$MCP_AUTH_TOKEN"
+printf '  MCP OAuth endpoint: https://%s:%s/mcp\n' "$OAUTH_PUBLIC_HOST" "$OAUTH_PUBLIC_PORT"
+printf '  OAuth administrator: %s\n' "$OAUTH_ADMIN_USERNAME"
+if [[ $GENERATE_OAUTH_CERT == yes ]]; then
+  printf '  Self-signed certificate SHA-256 fingerprint: %s\n' \
+    "$(openssl x509 -in "$TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)"
+else
+  printf '  Gateway listens on 127.0.0.1:%s; configure your TLS reverse proxy to use this upstream.\n' \
+    "$OAUTH_GATEWAY_PORT"
+fi
 printf '  Tool profile: %s\n' "$PROFILE"
 printf '  Read-only: %s\n' "$READ_ONLY"
 if [[ $WITH_REDIS == yes ]]; then
@@ -584,4 +739,9 @@ if [[ $WITH_TOOLBOX == yes ]]; then
   fi
   printf '  Do not forward dashboard port %s to the internet.\n' "$DASHBOARD_PORT"
 fi
-printf '\nThe MCP endpoint uses HTTP. Restrict access to a trusted LAN/VPN or put it behind an authenticating TLS proxy before internet exposure.\n'
+printf '\nThe MCP service listens only on the LXC loopback interface; use the OAuth endpoint for clients.\n'
+if [[ $GENERATE_OAUTH_CERT == yes ]]; then
+  printf 'Trust the certificate in your MCP client and browser-based OAuth flow. Prefer a publicly trusted certificate when exposing this endpoint to the internet.\n'
+else
+  printf 'The OAuth gateway has no TLS of its own. Expose it only through the configured HTTPS reverse proxy and keep its upstream private.\n'
+fi
