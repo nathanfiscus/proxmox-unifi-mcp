@@ -1,6 +1,6 @@
 # Proxmox UniFi MCP
 
-Install the [UniFi MCP server](https://github.com/enuno/unifi-mcp-server) into a new Debian LXC on Proxmox VE. The installer configures the server as an authenticated Streamable HTTP service and lets you choose which MCP tool profile and optional services to run.
+Install the [UniFi MCP server](https://github.com/enuno/unifi-mcp-server) into a new Debian LXC on Proxmox VE. The installer places a self-hosted OAuth authorization server and HTTPS gateway in front of the MCP service, and lets you choose which MCP tool profile and optional services to run.
 
 ## Use this repo with Proxmox
 
@@ -16,9 +16,9 @@ Run this command in the Proxmox node shell as `root`:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/nathanfiscus/proxmox-unifi-mcp/master/proxmox-install.sh)"
 ```
 
-The command downloads and runs the installer from this repository's `master` branch. The script checks that it is running as root on Proxmox, then prompts for the container ID, storage, network bridge, CPU, memory, disk, UniFi API details, tool profile, MCP HTTP port (default `3000`), and optional add-ons. Review the summary and confirm to create the LXC. The node needs `curl` and internet access to download the installer, Debian template, and Python packages; selecting Docker add-ons also downloads Docker packages and images.
+The command downloads and runs the installer from this repository's `master` branch. The script checks that it is running as root on Proxmox, then prompts for the container ID, storage, network bridge, CPU, memory, disk, UniFi API details, tool profile, private MCP port (default `3000`), OAuth gateway port (default `3443`), public hostname/IP, OAuth administrator credentials, and optional add-ons. Review the summary and confirm to create the LXC. The node needs `curl` and internet access to download the installer, OAuth gateway, Debian template, and Python packages; selecting Docker add-ons also downloads Docker packages and images.
 
-When installation completes, note the LXC IP address, MCP endpoint, and bearer token printed by the installer. Add the endpoint and token to an MCP client on a machine that can reach the LXC over the network. The **Manage the service** commands below are run on the Proxmox node to administer the new container.
+When installation completes, configure an OAuth-capable MCP client with the printed MCP OAuth endpoint. The installer creates one administrator account; all clients authorized through it inherit the MCP token's single `viewer` or `operator` permission level. The **Manage the service** commands below are run on the Proxmox node to administer the new container.
 
 ### MCP configuration
 
@@ -28,23 +28,26 @@ When installation completes, note the LXC IP address, MCP endpoint, and bearer t
 - Choose one or more comma-separated MCP tool profiles: `minimal` (default), `network`, `devices`, `security`, `system`, `protect`, `mobility`, `innerspace`, `carrier`, or `all`. For example, enter `network,protect` to expose both sets without the other profile tools. `all` must be selected by itself.
 - Site Manager cloud tools are a separate optional setting.
 - The server starts read-only. You can explicitly opt in to registering tools that can change your UniFi network.
-- The generated MCP token is scoped as `viewer` by default, or `operator` if you enable write tools. Destructive operations still require a separately authorized admin token.
-- The installer generates an MCP bearer token and stores the server configuration in `/etc/unifi-mcp-server.env` inside the LXC, readable only by root and the service account.
+- The generated backend MCP token is scoped as `viewer` by default, or `operator` if you enable write tools. Destructive operations still require a separately authorized admin token.
+- The MCP server binds only to the LXC loopback interface. The OAuth gateway is the client-facing endpoint; it validates OAuth access tokens and injects the backend MCP bearer token when forwarding requests. The backend token is not printed or given to clients.
+- OAuth uses Authorization Code with PKCE, a local administrator sign-in, and explicit per-client approval. Access tokens expire after 15 minutes; refresh tokens rotate and expire after 30 days.
+- The installer stores the MCP server configuration in `/etc/unifi-mcp-server.env` and OAuth gateway credentials in `/etc/unifi-mcp-oauth.env` inside the LXC. Both files are restricted to root and their respective service accounts.
 
-The installer prints the MCP endpoint and bearer token at completion. Configure an MCP client that supports Streamable HTTP and custom authorization headers with:
+The installer generates a self-signed TLS certificate by default. It includes the selected DNS name or IPv4 address in the certificate's Subject Alternative Name (SAN), and the installer prints its SHA-256 fingerprint. Trust this certificate on the MCP client and in the browser or webview used for OAuth sign-in before connecting. For internet-facing installations, use a publicly trusted certificate instead.
+
+Configure an MCP client that supports Streamable HTTP and OAuth Authorization Code with PKCE using the printed endpoint (typically `https://<lxc-ip>:3443/mcp`). Do not configure a static bearer token; the client should discover the authorization server from the endpoint's OAuth metadata and register itself dynamically.
 
 ```json
 {
   "mcpServers": {
     "unifi": {
-      "url": "http://<lxc-ip>:<mcp-port>/mcp",
-      "headers": { "Authorization": "Bearer <printed-token>" }
+      "url": "https://<oauth-host>:3443/mcp"
     }
   }
 }
 ```
 
-The HTTP endpoint uses bearer authentication but does not have TLS enabled. Keep it on a trusted network or VPN; put it behind an authenticating TLS proxy before exposing it beyond that network.
+If you disable automatic certificate generation, the gateway listens on `127.0.0.1:3443` over HTTP. Configure a TLS reverse proxy on the same LXC to serve the public HTTPS issuer URL and proxy requests to that loopback address. OAuth discovery requires that the public URL, issuer, and certificate hostname match.
 
 ### Optional add-ons
 
@@ -63,9 +66,12 @@ Replace `<ctid>` with the Proxmox container ID:
 pct exec <ctid> -- systemctl status unifi-mcp-server
 pct exec <ctid> -- journalctl -u unifi-mcp-server -f
 pct exec <ctid> -- systemctl restart unifi-mcp-server
+pct exec <ctid> -- systemctl status unifi-mcp-oauth-gateway
+pct exec <ctid> -- journalctl -u unifi-mcp-oauth-gateway -f
+pct exec <ctid> -- systemctl restart unifi-mcp-oauth-gateway
 ```
 
-The server runs as the `unifi-mcp` system user. The UniFi API key and MCP bearer token are stored in the LXC's root-owned environment file.
+The MCP server and OAuth gateway run as separate system users. The UniFi API key and backend MCP bearer token are stored in root-restricted environment files; do not expose the private MCP port or share these credentials.
 
 To update the UniFi API key later, edit `UNIFI_API_KEY` in the environment file as root inside the LXC, then restart the service:
 
