@@ -342,7 +342,7 @@ fi
 
 require_command curl
 GATEWAY_SCRIPT="$TEMP_DIR/oauth_gateway.py"
-INSTALLER_PATH=${BASH_SOURCE[0]}
+INSTALLER_PATH=${BASH_SOURCE[0]:-}
 INSTALLER_DIR=$(dirname -- "$INSTALLER_PATH")
 if [[ -f $INSTALLER_PATH && -f $INSTALLER_DIR/oauth_gateway.py ]]; then
   cp -- "$INSTALLER_DIR/oauth_gateway.py" "$GATEWAY_SCRIPT"
